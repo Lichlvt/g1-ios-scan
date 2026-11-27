@@ -1,0 +1,14 @@
+#!name=__NAME__ SKU Scan (read-only)
+#!desc=Passive SKU enumerate for __MITM_HOST__. Read-only, responses untouched. Report page: __REPORT_PATH__
+#!system=ios
+
+[Rule]
+# Force QUIC/HTTP3 down to TCP so MITM can read the bodies
+AND,((PROTOCOL,UDP),(DEST-PORT,443)),REJECT-NO-DROP
+
+[Script]
+__SLUG__-scan = type=http-response,pattern=__HOST_SG__,requires-body=1,max-size=0,script-path=__BASE__/dist/__SLUG__/scan.js
+__SLUG__-report = type=http-request,pattern=__REPORT_SG__,requires-body=1,max-size=0,script-path=__BASE__/dist/__SLUG__/report.js
+
+[MITM]
+hostname = %APPEND% __MITM_HOST__
