@@ -7,8 +7,8 @@
 AND,((PROTOCOL,UDP),(DEST-PORT,443)),REJECT-NO-DROP
 
 [Script]
-__SLUG__-scan = type=http-response,pattern=__HOST_SG__,requires-body=1,max-size=0,script-path=__BASE__/dist/__SLUG__/scan.js
-__SLUG__-report = type=http-request,pattern=__REPORT_SG__,requires-body=1,max-size=0,script-path=__BASE__/dist/__SLUG__/report.js
+__SLUG__-scan = type=http-response,pattern=__HOST_SG__,requires-body=1,max-size=2097152,script-path=__BASE__/dist/__SLUG__/scan.js
+__SLUG__-report = type=http-request,pattern=__REPORT_SG__,requires-body=1,max-size=262144,script-path=__BASE__/dist/__SLUG__/report.js
 
 [MITM]
 hostname = %APPEND% __MITM_HOST__
