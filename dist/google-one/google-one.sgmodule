@@ -7,8 +7,8 @@
 AND,((PROTOCOL,UDP),(DEST-PORT,443)),REJECT-NO-DROP
 
 [Script]
-google-one-scan = type=http-response,pattern=^https:\/\/one\.google\.com\/,requires-body=1,max-size=0,script-path=https://cdn.jsdelivr.net/gh/Lichlvt/g1-ios-scan@main/dist/google-one/scan.js
-google-one-report = type=http-request,pattern=^https:\/\/one\.google\.com\/__sku-report__\/?(?:\?.*)?$,requires-body=1,max-size=0,script-path=https://cdn.jsdelivr.net/gh/Lichlvt/g1-ios-scan@main/dist/google-one/report.js
+google-one-scan = type=http-response,pattern=^https:\/\/one\.google\.com\/,requires-body=1,max-size=0,script-path=https://cdn.jsdelivr.net/gh/Lichlvt/g1-ios-scan@42fda6a18f4b4fd7b53b3012c180608eaa265026/dist/google-one/scan.js
+google-one-report = type=http-request,pattern=^https:\/\/one\.google\.com\/__sku-report__\/?(?:\?.*)?$,requires-body=1,max-size=0,script-path=https://cdn.jsdelivr.net/gh/Lichlvt/g1-ios-scan@42fda6a18f4b4fd7b53b3012c180608eaa265026/dist/google-one/report.js
 
 [MITM]
 hostname = %APPEND% one.google.com
