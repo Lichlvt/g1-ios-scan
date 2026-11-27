@@ -101,6 +101,30 @@
     state.skus[id] = rec;
   }
 
+  // --- price radar: any response carrying price/offer data (not gated on SKU) ---
+  var PRICE_RE = /[₫$€£¥₩]\s?\d[\d.,]{1,}|\d[\d.,]{2,}\s?(?:VND|USD|EUR|GBP|JPY|KRW|TRY|đ)\b|(?:price|amount)\s*micros|micros["'\\:=\s]{1,4}\d{4,}|\bP\d+[YMWD]\b|freetrial|free_trial|introductor|offerid|discount|rebate/i;
+  if (PRICE_RE.test(text)) {
+    if (!state.endpoints || typeof state.endpoints !== "object") state.endpoints = {};
+    var path = url.replace(/^https?:\/\/[^\/]+/, "").replace(/[?#].*$/, "");
+    var key = (path || "/").slice(0, 120);
+    var pm = text.match(PRICE_RE);
+    var ppos = pm ? text.indexOf(pm[0]) : 0;
+    var psnip = enclosing(ppos) || text.slice(Math.max(0, ppos - 400), ppos + 400);
+    var erec = state.endpoints[key] || { count: 0, firstSeen: now, prices: [], periods: [] };
+    erec.count += 1; erec.lastSeen = now; erec.size = text.length;
+    erec.snippet = psnip.length > 900 ? psnip.slice(0, 900) + "\u2026" : psnip;
+    erec.prices = []; erec.periods = [];
+    uniqPush(erec.prices, matchAll(/[₫$€£¥₩]\s?\d[\d.,]{1,}/g, text));
+    uniqPush(erec.prices, matchAll(/\d[\d.,]{2,}\s?(?:VND|USD|đ)\b/gi, text));
+    uniqPush(erec.periods, matchAll(/\bP(?:\d+[YMWD]){1,4}\b/g, text));
+    state.endpoints[key] = erec;
+    var eks = Object.keys(state.endpoints);
+    if (eks.length > 40) {
+      eks.sort(function (a, b) { return state.endpoints[b].lastSeen - state.endpoints[a].lastSeen; })
+         .slice(40).forEach(function (k) { delete state.endpoints[k]; });
+    }
+  }
+
   state.scanned = (state.scanned || 0) + 1;
   if (hits) state.matched = (state.matched || 0) + 1;
   state.updatedAt = now;

@@ -48,6 +48,23 @@
              new Date(r.lastSeen).toLocaleString() + "</td></tr>";
     }).join("");
 
+  // price/offer endpoints (radar)
+  var eps = state.endpoints || {};
+  var eprows = Object.keys(eps)
+    .sort(function (a, b) { return eps[b].lastSeen - eps[a].lastSeen; })
+    .map(function (p) {
+      var e = eps[p];
+      var meta = badges(e.prices, "pr") + badges(e.periods, "p");
+      var snip = e.snippet ? "<details><summary>body snippet (" + (e.size || "?") + "B)</summary><pre>" +
+        esc(e.snippet) + "</pre></details>" : "";
+      return "<tr><td><code>" + esc(p) + "</code>" + (meta ? "<div class=m>" + meta + "</div>" : "") +
+             snip + "</td><td>" + e.count + "</td></tr>";
+    }).join("");
+  var epSection = Object.keys(eps).length
+    ? "<h3 style='margin-top:18px'>price/offer endpoints — " + Object.keys(eps).length + "</h3>" +
+      "<table><tr><th>path / body snippet</th><th>n</th></tr>" + eprows + "</table>"
+    : "";
+
   var html =
     "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'>" +
     "<style>body{font-family:-apple-system,system-ui;margin:14px;color:#111}" +
@@ -68,6 +85,8 @@
     " · <span class='b f'>offer flag</span><span class='b p'>period</span>" +
     "<span class='b pr'>price</span></p>" +
     "<p><a href='?json=1'>Export JSON</a><a href='?clear=1'>Clear</a></p>" +
+    epSection +
+    "<h3 style='margin-top:18px'>SKU ids — " + Object.keys(skus).length + "</h3>" +
     "<table><tr><th>SKU id / offer context</th><th>n</th><th>last seen</th></tr>" + rows + "</table>";
 
   $done({ response: { status: 200,
