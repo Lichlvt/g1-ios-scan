@@ -449,13 +449,15 @@ function createG1MappingConfig(store) {
 
     var isText = typeof originalBody === "string";
     var found = Object.create(null);
+    var matchIndex = Object.create(null);
     var hitCount = 0;
     var addedCount = 0;
     var omittedCount = 0;
     var truncated = saved.truncated === true;
+    var text = "";
     if (isText) {
       // Decode escaped dots on a discovery copy before rewriting the original body.
-      var text = originalBody.replace(/\\u002e|\\x2e|&#0*46;|&#x0*2e;|&period;/gi, ".");
+      text = originalBody.replace(/\\u002e|\\x2e|&#0*46;|&#x0*2e;|&period;/gi, ".");
       var token = /(^|[^A-Za-z0-9._@%-])((?:g1\.|com\.google\.(?:one|gemini)\.)[A-Za-z0-9._-]+)(?=$|[^A-Za-z0-9._-])/g;
       var match;
       while ((match = token.exec(text)) !== null) {
@@ -463,6 +465,7 @@ function createG1MappingConfig(store) {
         if (!validId.test(id)) continue;
         found[id] = (found[id] || 0) + 1;
         hitCount += 1;
+        if (matchIndex[id] === undefined) matchIndex[id] = match.index + (match[1] ? match[1].length : 0);
         if (!byId[id]) {
           if (ids.length >= SCAN_LIMIT) {
             truncated = true;
@@ -475,6 +478,58 @@ function createG1MappingConfig(store) {
         }
         byId[id].count += 1;
         byId[id].lastSeen = now;
+      }
+    }
+
+    // --- offer context + price radar + hidden watch (additive, structured only) --
+    var CTX_LIMIT = 300;
+    var RADAR_LIMIT = 60;
+    var ARR_CAP = 12;
+    var FLAG_CAP = 24;
+    var WIN = 1200;
+    var HIDDEN_CANDIDATES = [
+      "g1.ios.ai.2tb.m.ip_3mo_75p.acq","g1.2tb.ai.annual_ip_90p.acq","g1.2tb.ai.12months_ip_90p",
+      "g1.20tb.3months_ip_75p.acq","g1.ai.ultra.3months_ip_75p.acq","g1.ios.2tb.ai.m",
+      "g1.ios.20tb.m","g1.ios.30tb.m","g1.ios.20tb.m.v2","g1.ios.30tb.ai.pro.m",
+      "g1.2tb.ai.annual.3months_ip_90p.acq","g1.2tb.ai.annual",
+      "com.google.gemini.2tb.ai.m.3month_ip_99p"
+    ];
+    var offerContext = normalizeMap(saved.offerContext);
+    var priceRadar = normalizeMap(saved.priceRadar);
+    var hiddenSeen = normalizeMap(saved.hiddenSeen);
+    if (isText) {
+      Object.keys(found).forEach(function (sid) {
+        if (!validId.test(sid) || matchIndex[sid] === undefined) return;
+        var pos = matchIndex[sid];
+        var snip = text.slice(Math.max(0, pos - WIN), pos + WIN);
+        var rec = offerContext[sid] || { firstSeen: now, count: 0, periods: [], prices: [], micros: [], currency: [], flags: [], offerIds: [], hosts: [] };
+        rec.count = (rec.count || 0) + found[sid];
+        rec.lastSeen = now;
+        extractStructured(snip, rec, ARR_CAP, FLAG_CAP);
+        uniqPush(rec.hosts, [hostOf(url)], 6);
+        offerContext[sid] = rec;
+      });
+      capByRecency(offerContext, CTX_LIMIT);
+
+      var priceSignal = /[\u20ab$€£¥₩\u20b9\u20bd\u20b1]\s?\d[\d.,]{1,}|\d[\d.,]{2,}\s?(?:VND|USD|EUR|GBP|JPY|KRW|TRY|CNY|INR|RUB|BRL|MXN|CAD|AUD|SGD|HKD|THB|IDR|PHP|MYR|đ)\b|(?:price|amount)\s*[Mm]icros|[Mm]icros["'\\:=\s]{1,4}\d{4,}|\bP\d+[YMWD]\b|freetrial|free_trial|introductor|offerid|baseplanid|offertoken|promocode|discount|rebate/i;
+      if (priceSignal.test(text)) {
+        var route = hostRoute(url);
+        var rrec = priceRadar[route] || { firstSeen: now, count: 0, prices: [], periods: [], currency: [], flags: [], offerIds: [], micros: [] };
+        rrec.count = (rrec.count || 0) + 1;
+        rrec.lastSeen = now;
+        rrec.size = text.length;
+        extractStructured(text.slice(0, 32000), rrec, ARR_CAP, FLAG_CAP);
+        priceRadar[route] = rrec;
+      }
+      capByRecency(priceRadar, RADAR_LIMIT);
+
+      for (var h = 0; h < HIDDEN_CANDIDATES.length; h++) {
+        if (Object.prototype.hasOwnProperty.call(found, HIDDEN_CANDIDATES[h])) {
+          var hrec = hiddenSeen[HIDDEN_CANDIDATES[h]] || { firstSeen: now, count: 0 };
+          hrec.count = (hrec.count || 0) + found[HIDDEN_CANDIDATES[h]];
+          hrec.lastSeen = now;
+          hiddenSeen[HIDDEN_CANDIDATES[h]] = hrec;
+        }
       }
     }
 
@@ -513,7 +568,11 @@ function createG1MappingConfig(store) {
       recentResponses: recentResponses.slice(-RECENT_LIMIT),
       limit: SCAN_LIMIT,
       truncated: truncated,
-      skus: ids.sort().map(function (id) { return byId[id]; })
+      skus: ids.sort().map(function (id) { return byId[id]; }),
+      offerContext: offerContext,
+      priceRadar: priceRadar,
+      hiddenSeen: hiddenSeen,
+      hiddenCandidates: HIDDEN_CANDIDATES
     };
     var stored = false;
     try {
@@ -577,4 +636,67 @@ function createG1MappingConfig(store) {
       omittedCount: omittedCount
     };
   }
+
+  // -------------------------------------------------------------------------
+  // Offer context helpers (shared by collectOriginalSkus)
+  // -------------------------------------------------------------------------
+  function hostOf(u) { var mm = /^https:\/\/([^\/]+)/.exec(u); return mm ? mm[1] : ""; }
+  function hostRoute(u) {
+    var pm2 = /^https:\/\/([^\/]+)([^?#]*)/.exec(u);
+    if (!pm2) return "[unknown]";
+    var host = pm2[1];
+    var path = (pm2[2] || "/").replace(/\/+$/, "") || "/";
+    if (host === "one.google.com") {
+      if (path === "/" || path === "/ai" || path === "/plans") return host + path;
+      if (/^\/_\/[^?#]+\/data\/batchexecute$/.test(path)) return host + "/_/…/data/batchexecute";
+      return host + "/[其他路径]";
+    }
+    return host + path.slice(0, 60);
+  }
+  function matchAll(re, s, group) {
+    var out = [], mm;
+    re.lastIndex = 0;
+    while ((mm = re.exec(s)) !== null) {
+      out.push(group ? mm[group] : mm[0]);
+      if (out.length > 60) break;
+      if (mm.index === re.lastIndex) re.lastIndex++;
+    }
+    return out;
+  }
+  function uniqPush(arr, vals, cap) {
+    for (var k = 0; k < vals.length; k++) {
+      var v = vals[k];
+      if (v != null && String(v).length < 48 && arr.indexOf(v) < 0 && arr.length < cap) arr.push(v);
+    }
+    return arr;
+  }
+  function normalizeMap(value) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+    return value;
+  }
+  function capByRecency(map, cap) {
+    var keys = Object.keys(map);
+    if (keys.length <= cap) return;
+    keys.sort(function (a, b) {
+      return (Date.parse(map[b].lastSeen || 0) || 0) - (Date.parse(map[a].lastSeen || 0) || 0);
+    }).slice(cap).forEach(function (k) { delete map[k]; });
+  }
+  function extractStructured(snip, dest, arrCap, flagCap) {
+    uniqPush(dest.periods, matchAll(/\bP(?:\d+[YMWD]){1,4}\b/g, snip, 0), arrCap);
+    uniqPush(dest.micros, matchAll(/(?:price|amount)?\s*[Mm]icros["'\\:=\s]{1,6}(\d{4,})/g, snip, 1), arrCap);
+    uniqPush(dest.currency, matchAll(/currency(?:code)?["'\\:=\s]{1,6}([A-Z]{3})/gi, snip, 1), arrCap);
+    uniqPush(dest.prices, matchAll(/[\u20ab$€£¥₩\u20b9\u20bd\u20b1]\s?\d[\d.,]{1,}/g, snip, 0), arrCap);
+    uniqPush(dest.prices, matchAll(/\d[\d.,]{2,}\s?(?:VND|USD|EUR|GBP|JPY|KRW|TRY|CNY|INR|RUB|BRL|MXN|CAD|AUD|SGD|HKD|THB|IDR|PHP|MYR|đ)\b/gi, snip, 0), arrCap);
+    uniqPush(dest.offerIds, matchAll(/(?:offerId|basePlanId|offerToken|promoCode|offerTag)["'\\:=\s]{1,8}([A-Za-z0-9_.-]{3,80})/g, snip, 1), arrCap);
+    var FLAG_WORDS = ["freeTrial","free_trial","trial","introductory","introductoryPrice",
+      "intro","offerId","offerToken","basePlanId","discount","promo","_ft","freetrial","rebate",
+      "promoCode","offerTag","loyalty","winback","firstYear","firstTime","retention","winBack",
+      "initialPrice","renewalPrice","holdoutPrice"];
+    var low = snip.toLowerCase();
+    for (var f = 0; f < FLAG_WORDS.length; f++) {
+      var w = FLAG_WORDS[f].toLowerCase();
+      if (low.indexOf(w) >= 0) uniqPush(dest.flags, [FLAG_WORDS[f]], flagCap);
+    }
+  }
+  // ---- end of offer context helpers --------------------------------------
 })();

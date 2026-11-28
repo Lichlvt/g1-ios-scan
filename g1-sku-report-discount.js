@@ -553,6 +553,95 @@ function createG1MappingConfig(store) {
       return out;
     }).sort(function (a, b) { return a.id < b.id ? -1 : a.id > b.id ? 1 : 0; });
   }
+  // --- sanitizers for the offer-context additions --------------------------
+  function shortList(value, maxLen) {
+    if (!Array.isArray(value)) return [];
+    var cap = maxLen || 48;
+    var out = [];
+    for (var i = 0; i < value.length && out.length < 20; i++) {
+      var v = value[i];
+      if (typeof v === "string" && v.length > 0 && v.length <= cap && /^[\x20-\x7eÀ-ÿ€£¥₫₩₹₽₱đ…]+$/.test(v)) {
+        if (out.indexOf(v) < 0) out.push(v);
+      }
+    }
+    return out;
+  }
+  function skuKeyMap(value, cap, builder) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return [];
+    var keys = Object.keys(value).filter(function (k) {
+      return /^(?:g1\.|com\.google\.(?:one|gemini)\.)[A-Za-z0-9._-]{1,160}$/.test(k);
+    }).slice(0, cap || 300);
+    return keys.map(function (k) { return builder(k, value[k]); }).filter(Boolean);
+  }
+  function offerContextRows(value) {
+    return skuKeyMap(value, 300, function (id, row) {
+      if (!row || typeof row !== "object") return null;
+      return {
+        id: id,
+        count: count(row.count),
+        firstSeen: text(row.firstSeen, 32),
+        lastSeen: text(row.lastSeen, 32),
+        periods: shortList(row.periods, 16),
+        prices: shortList(row.prices, 32),
+        micros: shortList(row.micros, 20),
+        currency: shortList(row.currency, 6),
+        flags: shortList(row.flags, 32),
+        offerIds: shortList(row.offerIds, 80),
+        hosts: shortList(row.hosts, 48)
+      };
+    }).sort(function (a, b) {
+      var la = Date.parse(a.lastSeen || 0) || 0;
+      var lb = Date.parse(b.lastSeen || 0) || 0;
+      return lb - la;
+    });
+  }
+  function radarRows(value) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return [];
+    var keys = Object.keys(value).filter(function (k) {
+      return typeof k === "string" && k.length > 0 && k.length <= 120;
+    }).slice(0, 60);
+    return keys.map(function (k) {
+      var row = value[k];
+      if (!row || typeof row !== "object") return null;
+      return {
+        path: k,
+        count: count(row.count),
+        size: count(row.size),
+        firstSeen: text(row.firstSeen, 32),
+        lastSeen: text(row.lastSeen, 32),
+        periods: shortList(row.periods, 16),
+        prices: shortList(row.prices, 32),
+        micros: shortList(row.micros, 20),
+        currency: shortList(row.currency, 6),
+        flags: shortList(row.flags, 32),
+        offerIds: shortList(row.offerIds, 80)
+      };
+    }).filter(Boolean).sort(function (a, b) {
+      var la = Date.parse(a.lastSeen || 0) || 0;
+      var lb = Date.parse(b.lastSeen || 0) || 0;
+      return lb - la;
+    });
+  }
+  function hiddenRows(seen, candidates) {
+    if (!Array.isArray(candidates)) return [];
+    var seenMap = (seen && typeof seen === "object" && !Array.isArray(seen)) ? seen : {};
+    return candidates.filter(function (id) {
+      return /^(?:g1\.|com\.google\.(?:one|gemini)\.)[A-Za-z0-9._-]{1,160}$/.test(id);
+    }).slice(0, 60).map(function (id) {
+      var row = seenMap[id];
+      if (row && typeof row === "object") {
+        return { id: id, seen: true, count: count(row.count), firstSeen: text(row.firstSeen, 32), lastSeen: text(row.lastSeen, 32) };
+      }
+      return { id: id, seen: false, count: 0, firstSeen: "", lastSeen: "" };
+    });
+  }
+  function candidateList(value) {
+    if (!Array.isArray(value)) return [];
+    return value.filter(function (id) {
+      return typeof id === "string" &&
+        /^(?:g1\.|com\.google\.(?:one|gemini)\.)[A-Za-z0-9._-]{1,160}$/.test(id);
+    }).slice(0, 60);
+  }
 
   var scanStatuses = {
     "new-skus": "发现并录入新编号",
@@ -631,7 +720,11 @@ function createG1MappingConfig(store) {
       recentResponses: recent(scanRaw.recentResponses),
       truncated: scanRaw.truncated === true,
       limit: 300,
-      skus: rows(scanRaw.skus, true)
+      skus: rows(scanRaw.skus, true),
+      offerContext: offerContextRows(scanRaw.offerContext),
+      priceRadar: radarRows(scanRaw.priceRadar),
+      hiddenCandidates: candidateList(scanRaw.hiddenCandidates),
+      hiddenSeen: hiddenRows(scanRaw.hiddenSeen, scanRaw.hiddenCandidates)
     },
     test: {
       version: text(testRaw.version, 32),
@@ -687,6 +780,48 @@ function createG1MappingConfig(store) {
           "</td><td>" + scanStatuses[event.status] + "</td><td>" + event.candidateCount +
           "</td><td>" + event.addedCount + "</td><td>" + event.omittedCount + "</td></tr>";
       }).join("") + "</tbody></table></div>";
+  }
+  function badgeList(items) {
+    if (!items || !items.length) return "";
+    return items.map(function (v) { return "<code style=\"display:inline-block;margin:2px 4px 2px 0;padding:2px 6px;background:#f0f3f8;border-radius:4px;font-size:12px\">" + escape(v) + "</code>"; }).join("");
+  }
+  function hiddenCandidatesSection(scan) {
+    var seenRows = Array.isArray(scan && scan.hiddenSeen) ? scan.hiddenSeen : [];
+    if (!seenRows.length) return "";
+    var seenCount = seenRows.filter(function (r) { return r.seen; }).length;
+    var body = "<section><h2>隐藏候选 SKU 监控</h2>" +
+      "<p>共 " + seenRows.length + " 个候选编号，本机响应中已出现 <strong>" + seenCount + "</strong> 个。</p>" +
+      "<p class=note>这些是公开清单与本工具内置的 acquisition / promo SKU；出现在响应里只说明服务端认得编号，不代表当前账号可购买。应用模板后在 App Store 面板核对真实价格。</p>" +
+      "<div class=scroll><table><thead><tr><th>候选编号</th><th>状态</th><th>命中次数</th><th>首次</th><th>最近</th></tr></thead><tbody>" +
+      seenRows.map(function (r) {
+        return "<tr><td><code>" + escape(r.id) + "</code></td><td>" + (r.seen ? "<span class=badge>已出现</span>" : "未出现") +
+          "</td><td>" + (r.count || 0) + "</td><td>" + escape(r.firstSeen) + "</td><td>" + escape(r.lastSeen) + "</td></tr>";
+      }).join("") + "</tbody></table></div></section>";
+    return body;
+  }
+  function offerContextSection(ctxRows) {
+    if (!Array.isArray(ctxRows) || !ctxRows.length) return "";
+    return "<section><h2>每个 SKU 的报价上下文</h2>" +
+      "<p>从命中 SKU 周围的 JSON 片段提取结构化字段：周期、价格、币种、offer 标识、*Micros、flag。只保留结构化值，不保存原响应正文。</p>" +
+      "<div class=scroll><table><thead><tr><th>SKU</th><th>命中次数</th><th>最近（UTC）</th><th>周期</th><th>价格</th><th>币种</th><th>*Micros</th><th>offer id / token</th><th>Flag 词</th><th>host</th></tr></thead><tbody>" +
+      ctxRows.map(function (r) {
+        return "<tr><td><code>" + escape(r.id) + "</code></td><td>" + (r.count || 0) + "</td><td>" + escape(r.lastSeen) +
+          "</td><td>" + badgeList(r.periods) + "</td><td>" + badgeList(r.prices) + "</td><td>" + badgeList(r.currency) +
+          "</td><td>" + badgeList(r.micros) + "</td><td>" + badgeList(r.offerIds) +
+          "</td><td>" + badgeList(r.flags) + "</td><td>" + badgeList(r.hosts) + "</td></tr>";
+      }).join("") + "</tbody></table></div></section>";
+  }
+  function priceRadarSection(radarList) {
+    if (!Array.isArray(radarList) || !radarList.length) return "";
+    return "<section><h2>Price radar · endpoint 携带价格信号</h2>" +
+      "<p>所有响应中包含货币符号/*Micros/ISO 周期/offer 关键字的 endpoint 都登记在这里，即使没有命中已知 SKU。用来找隐藏的价格查询端点。</p>" +
+      "<div class=scroll><table><thead><tr><th>路径</th><th>次数</th><th>Size</th><th>最近（UTC）</th><th>周期</th><th>价格</th><th>币种</th><th>*Micros</th><th>offer id</th><th>Flag</th></tr></thead><tbody>" +
+      radarList.map(function (r) {
+        return "<tr><td><code>" + escape(r.path) + "</code></td><td>" + (r.count || 0) + "</td><td>" + (r.size || 0) + "</td><td>" + escape(r.lastSeen) +
+          "</td><td>" + badgeList(r.periods) + "</td><td>" + badgeList(r.prices) + "</td><td>" + badgeList(r.currency) +
+          "</td><td>" + badgeList(r.micros) + "</td><td>" + badgeList(r.offerIds) +
+          "</td><td>" + badgeList(r.flags) + "</td></tr>";
+      }).join("") + "</tbody></table></div></section>";
   }
   var validConfig = config.status === "default" || config.status === "custom";
   var writable = !!(storageAvailable && typeof storage.write === "function" && config.status !== "unavailable");
@@ -874,6 +1009,9 @@ function createG1MappingConfig(store) {
     report.scan.truncated ? "<p>记录已达到 300 个上限；清空后可重新采集目标页面。</p>" : "",
     table(report.scan.skus, true),
     "<p>更新时间（UTC）：" + escape(report.scan.updatedAt || "暂无") + "</p></section>",
+    hiddenCandidatesSection(report.scan),
+    offerContextSection(report.scan.offerContext),
+    priceRadarSection(report.scan.priceRadar),
     "<form method=get action=\"" + ROOT + "\"><button name=clear value=1>清空本工具的采集与测试记录</button></form>",
     "<p class=note>清空记录保留映射配置；浏览方案后刷新本页查看记录，独立采集器和历史改写副本保持停用。</p></html>"
   ].join("");
